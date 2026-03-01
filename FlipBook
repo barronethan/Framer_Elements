@@ -1,0 +1,467 @@
+import * as React from "react"
+import { addPropertyControls, ControlType } from "framer"
+
+type Props = {
+    cover?: string
+    page1?: string
+    page2?: string
+    page3?: string
+    page4?: string
+    page5?: string
+    page6?: string
+    backCover?: string
+    pageAspect: number
+    radius: number
+    shadow: number
+    border: number
+    bg: string
+    autoHint: boolean
+}
+
+const fallback = (label: string) => {
+    const svg = encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000"><rect width="100%" height="100%" fill="#f0eeeb"/><text x="50%" y="48%" font-family="Inter, system-ui" font-size="28" fill="#888" text-anchor="middle" dominant-baseline="middle">${label}</text></svg>`
+    )
+    return `data:image/svg+xml;charset=utf-8,${svg}`
+}
+
+function useSize<T extends HTMLElement>() {
+    const ref = React.useRef<T | null>(null)
+    const [size, setSize] = React.useState({ width: 0, height: 0 })
+    React.useLayoutEffect(() => {
+        const el = ref.current
+        if (!el) return
+        const ro = new ResizeObserver((entries) => {
+            const cr = entries[0].contentRect
+            setSize({ width: cr.width, height: cr.height })
+        })
+        ro.observe(el)
+        return () => ro.disconnect()
+    }, [])
+    return { ref, size }
+}
+
+const FLIP_MS = 700
+const HALF_MS = FLIP_MS / 2
+
+export default function FlipBook(props: Partial<Props>) {
+    const {
+        cover,
+        page1,
+        page2,
+        page3,
+        page4,
+        page5,
+        page6,
+        backCover,
+        pageAspect = 1.7788,
+        radius = 14,
+        shadow = 24,
+        border = 1,
+        bg = "#ffffff",
+        autoHint = true,
+    } = props
+
+    const leaves = React.useMemo(
+        () => [
+            {
+                front: cover || fallback("Front Cover"),
+                back: page1 || fallback("Page 1"),
+            },
+            {
+                front: page2 || fallback("Page 2"),
+                back: page3 || fallback("Page 3"),
+            },
+            {
+                front: page4 || fallback("Page 4"),
+                back: page5 || fallback("Page 5"),
+            },
+            {
+                front: page6 || fallback("Page 6"),
+                back: backCover || fallback("Back Cover"),
+            },
+        ],
+        [cover, page1, page2, page3, page4, page5, page6, backCover]
+    )
+
+    const totalSpreads = leaves.length
+
+    const [spread, setSpread] = React.useState(0)
+    const [animatingLeaf, setAnimatingLeaf] = React.useState<number | null>(
+        null
+    )
+    // widthSpread drives the book width. widthDuration controls how fast.
+    const [widthSpread, setWidthSpread] = React.useState(0)
+    const [widthDuration, setWidthDuration] = React.useState(0)
+    // layoutClosed controls whether leaves use the full-width closed layout.
+    // It lags behind widthSpread so the leaf geometry only changes at the right moment.
+    const [layoutClosed, setLayoutClosed] = React.useState(true)
+
+    const flipTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+    const clearTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+    const layoutTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+    const closed = spread === 0
+    const closedBack = spread === totalSpreads
+    const canPrev = spread > 0
+    const canNext = spread < totalSpreads
+
+    const go = (nextSpread: number) => {
+        if (flipTimer.current) clearTimeout(flipTimer.current)
+        if (clearTimer.current) clearTimeout(clearTimer.current)
+        if (layoutTimer.current) clearTimeout(layoutTimer.current)
+
+        const closing = nextSpread === 0 || nextSpread === totalSpreads
+        const leafIdx = nextSpread > spread ? spread : spread - 1
+
+        setAnimatingLeaf(leafIdx)
+        clearTimer.current = setTimeout(() => setAnimatingLeaf(null), FLIP_MS)
+
+        if (closing) {
+            // The leaf starts at left:50%/width:50% with pivot at the spine.
+            // At the halfway point the leaf is edge-on and invisible.
+            // At that moment: snap stage narrow (pageW) and switch leaf to
+            // left:0%/width:100%. The pivot in screen-space doesn't move because
+            // left-edge of leaf was at 50% of openW = pageW = new full stage width.
+            setSpread(nextSpread)
+            layoutTimer.current = setTimeout(() => {
+                setWidthDuration(0)
+                setWidthSpread(nextSpread)
+                setLayoutClosed(true)
+            }, HALF_MS)
+        } else {
+            // Opening: switch leaf geometry and widen stage instantly at t=0.
+            // The cover was left:0%/width:100% on a pageW-wide stage.
+            // Now stage becomes openW wide, leaf becomes left:50%/width:50%.
+            // The leaf's left edge was at 0 (= pageW from center), now it's at
+            // 50% of openW = pageW — same screen position. Pivot is unchanged.
+            // The cover now occupies the right half (correct: it's the right page)
+            // and flips toward the left.
+            setLayoutClosed(false)
+            setWidthDuration(0)
+            setWidthSpread(nextSpread)
+            setSpread(nextSpread)
+        }
+    }
+
+    const goNext = () => {
+        if (canNext) go(spread + 1)
+    }
+    const goPrev = () => {
+        if (canPrev) go(spread - 1)
+    }
+
+    React.useEffect(() => {
+        const h = (e: KeyboardEvent) => {
+            if (e.key === "ArrowRight") goNext()
+            if (e.key === "ArrowLeft") goPrev()
+        }
+        window.addEventListener("keydown", h)
+        return () => window.removeEventListener("keydown", h)
+    }, [spread])
+
+    React.useEffect(
+        () => () => {
+            if (flipTimer.current) clearTimeout(flipTimer.current)
+            if (clearTimer.current) clearTimeout(clearTimer.current)
+            if (layoutTimer.current) clearTimeout(layoutTimer.current)
+        },
+        []
+    )
+
+    // ─── Sizing ────────────────────────────────────────────────────────────────
+    const { ref, size } = useSize<HTMLDivElement>()
+    const pad = 16
+    const hostW = Math.max(0, size.width - pad * 2)
+    const hostH = Math.max(0, size.height - pad * 2)
+
+    let openW = hostW
+    let openH = hostW / (2 * pageAspect)
+    if (openH > hostH) {
+        openH = hostH
+        openW = hostH * 2 * pageAspect
+    }
+    const pageW = openW / 2
+
+    const wClosed = widthSpread === 0 || widthSpread === totalSpreads
+    const bookW = wClosed ? pageW : openW
+    const bookH = openH
+    const ready = openW > 40 && openH > 40
+
+    const r = radius
+    const b = border
+
+    // layoutClosed drives the leaf geometry for the front-closed state only.
+    // It lags behind widthSpread so the geometry switch happens when the leaf is edge-on.
+
+    return (
+        <div
+            style={{
+                width: "100%",
+                height: "100%",
+                minHeight: 320,
+                position: "relative",
+                overflow: "hidden",
+            }}
+        >
+            <div ref={ref} style={{ position: "absolute", inset: 0 }} />
+
+            <style>{`
+        .fb-stage {
+          position: absolute; left: 50%; top: 50%;
+          transform: translate(-50%, -50%);
+          background: ${bg};
+          box-shadow: 0 18px ${shadow}px rgba(0,0,0,0.22);
+          overflow: visible;
+          perspective: 2400px;
+          perspective-origin: 50% 55%;
+          user-select: none;
+          touch-action: manipulation;
+          border-radius: ${r}px;
+        }
+        .fb-clip {
+          position: absolute; inset: 0;
+          border-radius: ${r}px;
+          overflow: hidden;
+        }
+        .fb-leaf {
+          position: absolute;
+          top: 0; bottom: 0;
+          transform-style: preserve-3d;
+          transition: transform ${FLIP_MS}ms cubic-bezier(.2,.75,.15,1);
+        }
+        .fb-face {
+          position: absolute; inset: 0;
+          overflow: hidden;
+          backface-visibility: hidden;
+          background: white;
+        }
+        .fb-face.front {
+          transform: rotateY(0deg);
+          border-radius: 0 ${r}px ${r}px 0;
+          border: ${b}px solid rgba(0,0,0,0.10);
+          border-left: none;
+        }
+        .fb-face.back {
+          transform: rotateY(180deg);
+          border-radius: ${r}px 0 0 ${r}px;
+          border: ${b}px solid rgba(0,0,0,0.10);
+          border-right: none;
+        }
+        .fb-img {
+          position: absolute; inset: 0;
+          width: 100%; height: 100%; object-fit: cover;
+        }
+        .fb-shadow-front {
+          position: absolute; inset: 0; pointer-events: none;
+          background: linear-gradient(to left, rgba(0,0,0,0.16) 0%, transparent 55%);
+        }
+        .fb-shadow-back {
+          position: absolute; inset: 0; pointer-events: none;
+          background: linear-gradient(to right, rgba(0,0,0,0.13) 0%, transparent 55%);
+        }
+        .fb-spine {
+          position: absolute; top: 0; bottom: 0; left: 50%;
+          width: 22px; transform: translateX(-50%);
+          background: linear-gradient(to right,
+            rgba(0,0,0,0.07) 0%, rgba(0,0,0,0.00) 40%,
+            rgba(0,0,0,0.00) 60%, rgba(0,0,0,0.09) 100%);
+          pointer-events: none; z-index: 500;
+          transition: opacity 300ms ease;
+        }
+        .fb-hit {
+          position: absolute; top: 0; bottom: 0; z-index: 600;
+        }
+        .fb-hit.half  { width: 50%; }
+        .fb-hit.full  { width: 100%; left: 0; }
+        .fb-hit.left  { left: 0; }
+        .fb-hit.right { right: 0; }
+        .fb-hint {
+          position: absolute; left: 50%; bottom: 14px;
+          transform: translateX(-50%);
+          padding: 7px 14px;
+          background: rgba(0,0,0,0.55); color: white;
+          font-family: Inter, system-ui, -apple-system, sans-serif;
+          font-size: 11px; border-radius: 999px;
+          z-index: 700; pointer-events: none; white-space: nowrap;
+        }
+        .fb-loading {
+          position: absolute; inset: 0; display: grid; place-items: center;
+          font-family: Inter, system-ui; font-size: 14px; opacity: 0.6;
+        }
+      `}</style>
+
+            {!ready ? (
+                <div className="fb-loading">
+                    Set the FlipBook layer height to ~600 px
+                </div>
+            ) : (
+                <div
+                    className="fb-stage"
+                    style={{
+                        width: Math.round(bookW),
+                        height: Math.round(bookH),
+                        // ✅ Width animates in sync with the flip
+                        transition: `width ${widthDuration}ms cubic-bezier(.2,.75,.15,1)`,
+                    }}
+                >
+                    <div className="fb-clip">
+                        {leaves.map((leaf, i) => {
+                            const flipped = spread > i
+                            const zIndex =
+                                i === animatingLeaf
+                                    ? 200
+                                    : flipped
+                                      ? 10 + i
+                                      : 100 - i
+
+                            // Three layout states:
+                            // 1. Open (default):      left:50%, width:50%, origin:left center
+                            //    Leaf sits on the right half; flips left to show left page.
+                            // 2. Front-closed:        left:0%, width:100%, origin:left center
+                            //    Unflipped leaf fills full pageW-wide stage = front cover.
+                            // 3. Back-closed:         left:100%, width:100%, origin:left center
+                            //    Leaf's left edge is at the right edge of the pageW-wide stage.
+                            //    rotateY(-180deg) around that edge swings it to occupy 0→pageW.
+                            //    The back face (net 0°) fills the full stage = back cover. ✓
+                            const useClosedLayout = layoutClosed && !closedBack
+                            const useBackClosedLayout =
+                                layoutClosed && closedBack
+
+                            const leafLeftVal = useClosedLayout
+                                ? "0%"
+                                : useBackClosedLayout
+                                  ? "100%"
+                                  : "50%"
+                            const leafWidthVal =
+                                useClosedLayout || useBackClosedLayout
+                                    ? "100%"
+                                    : "50%"
+
+                            return (
+                                <div
+                                    key={i}
+                                    className="fb-leaf"
+                                    style={{
+                                        zIndex,
+                                        left: leafLeftVal,
+                                        width: leafWidthVal,
+                                        transformOrigin: "left center",
+                                        transform: flipped
+                                            ? "rotateY(-180deg)"
+                                            : "rotateY(0deg)",
+                                    }}
+                                >
+                                    <div className="fb-face front">
+                                        <img
+                                            className="fb-img"
+                                            alt={`Leaf ${i} front`}
+                                            src={leaf.front}
+                                        />
+                                        <div className="fb-shadow-front" />
+                                    </div>
+                                    <div className="fb-face back">
+                                        <img
+                                            className="fb-img"
+                                            alt={`Leaf ${i} back`}
+                                            src={leaf.back}
+                                        />
+                                        <div className="fb-shadow-back" />
+                                    </div>
+                                </div>
+                            )
+                        })}
+
+                        <div
+                            className="fb-spine"
+                            style={{ opacity: !closed && !closedBack ? 1 : 0 }}
+                        />
+                    </div>
+
+                    {closed ? (
+                        <div
+                            className="fb-hit full"
+                            style={{ cursor: "e-resize" }}
+                            onClick={goNext}
+                        />
+                    ) : closedBack ? (
+                        <div
+                            className="fb-hit full"
+                            style={{ cursor: "w-resize" }}
+                            onClick={goPrev}
+                        />
+                    ) : (
+                        <>
+                            <div
+                                className="fb-hit half left"
+                                onClick={goPrev}
+                                style={{
+                                    cursor: canPrev ? "w-resize" : "default",
+                                }}
+                            />
+                            <div
+                                className="fb-hit half right"
+                                onClick={goNext}
+                                style={{
+                                    cursor: canNext ? "e-resize" : "default",
+                                }}
+                            />
+                        </>
+                    )}
+
+                    {autoHint && (
+                        <div className="fb-hint">
+                            {closed
+                                ? "Click to open →"
+                                : closedBack
+                                  ? "← Click to go back"
+                                  : "Click left / right to flip  ← →"}
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    )
+}
+
+addPropertyControls(FlipBook, {
+    cover: { type: ControlType.Image, title: "Front Cover" },
+    page1: { type: ControlType.Image, title: "Page 1 (Inside Front)" },
+    page2: { type: ControlType.Image, title: "Page 2" },
+    page3: { type: ControlType.Image, title: "Page 3" },
+    page4: { type: ControlType.Image, title: "Page 4" },
+    page5: { type: ControlType.Image, title: "Page 5" },
+    page6: { type: ControlType.Image, title: "Page 6" },
+    backCover: { type: ControlType.Image, title: "Back Cover" },
+    pageAspect: {
+        type: ControlType.Number,
+        title: "Page Aspect",
+        min: 1.1,
+        max: 2.2,
+        step: 0.001,
+        defaultValue: 1.7788,
+    },
+    radius: {
+        type: ControlType.Number,
+        title: "Radius",
+        min: 0,
+        max: 40,
+        defaultValue: 14,
+    },
+    shadow: {
+        type: ControlType.Number,
+        title: "Shadow",
+        min: 0,
+        max: 60,
+        defaultValue: 24,
+    },
+    border: {
+        type: ControlType.Number,
+        title: "Border",
+        min: 0,
+        max: 6,
+        defaultValue: 1,
+    },
+    bg: { type: ControlType.Color, title: "BG", defaultValue: "#ffffff" },
+    autoHint: { type: ControlType.Boolean, title: "Hint", defaultValue: true },
+})
